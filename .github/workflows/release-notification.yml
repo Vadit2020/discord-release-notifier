@@ -1,4 +1,4 @@
-name: Discord Release Notification for Flowseal/tg-ws-proxy
+name: Discord Release Notifier (tg-ws-proxy + zapret-discord-youtube)
 
 on:
   schedule:
@@ -15,80 +15,102 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Check latest release and notify Discord
+      - name: Check releases and notify Discord
         id: check
         uses: actions/github-script@v7
         env:
-          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          DISCORD_WEBHOOK_TGWS: ${{ secrets.DISCORD_WEBHOOK_TGWS }}
+          DISCORD_WEBHOOK_ZAPRET: ${{ secrets.DISCORD_WEBHOOK_ZAPRET }}
         with:
           script: |
             const fs = require('fs');
-            const target = 'Flowseal/tg-ws-proxy';
-            const [owner, repo] = target.split('/');
-            const statePath = '.github/last-release.json';
+            const statePath = '.github/last-releases.json';
 
-            let state = { lastTag: null };
+            const targets = [
+              { repo: 'Flowseal/tg-ws-proxy',              webhookEnv: 'DISCORD_WEBHOOK_TGWS'   },
+              { repo: 'Flowseal/zapret-discord-youtube',   webhookEnv: 'DISCORD_WEBHOOK_ZAPRET' },
+            ];
+
+            let state = {};
             if (fs.existsSync(statePath)) {
               state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
             }
 
-            const { data: releases } = await github.rest.repos.listReleases({
-              owner,
-              repo,
-              per_page: 1,
-            });
+            let changed = false;
 
-            if (!releases.length) {
-              core.info('Релизов нет');
-              return;
+            for (const t of targets) {
+              const [owner, repo] = t.repo.split('/');
+              const webhook = process.env[t.webhookEnv];
+
+              if (!webhook) {
+                core.warning(`Нет вебхука ${t.webhookEnv} для ${t.repo}, пропускаю`);
+                continue;
+              }
+
+              let releases;
+              try {
+                ({ data: releases } = await github.rest.repos.listReleases({
+                  owner,
+                  repo,
+                  per_page: 1,
+                }));
+              } catch (e) {
+                core.warning(`Ошибка GitHub API для ${t.repo}: ${e.message}`);
+                continue;
+              }
+
+              if (!releases.length) {
+                core.info(`[${t.repo}] релизов нет`);
+                continue;
+              }
+
+              const latest = releases[0];
+              const tag = latest.tag_name;
+
+              if (state[t.repo] === tag) {
+                core.info(`[${t.repo}] без изменений (${tag})`);
+                continue;
+              }
+
+              const name = latest.name || tag;
+              const url = latest.html_url;
+              const body = (latest.body || '').slice(0, 1500);
+
+              const payload = {
+                content: `🎉 Новый релиз **${t.repo}**: [${name}](${url})`,
+              };
+              if (body) {
+                payload.embeds = [
+                  { description: body, url, color: 0x2ecc71 },
+                ];
+              }
+
+              const res = await fetch(webhook, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload),
+              });
+
+              if (!res.ok) {
+                core.warning(`[${t.repo}] Discord ответил ${res.status}: ${await res.text()}`);
+                continue;
+              }
+
+              state[t.repo] = tag;
+              changed = true;
+              core.info(`[${t.repo}] отправлено уведомление о ${tag}`);
             }
 
-            const latest = releases[0];
-            const tag = latest.tag_name;
-
-            if (state.lastTag === tag) {
-              core.info(`Нового релиза нет (последний: ${tag})`);
-              return;
+            if (changed) {
+              fs.writeFileSync(statePath, JSON.stringify(state, null, 2));
+              core.setOutput('changed', 'true');
             }
-
-            const name = latest.name || tag;
-            const url = latest.html_url;
-            const body = (latest.body || '').slice(0, 1500);
-
-            const payload = {
-              content: `🎉 Новый релиз **${target}**: [${name}](${url})`,
-            };
-            if (body) {
-              payload.embeds = [
-                {
-                  description: body,
-                  url: url,
-                  color: 0x2ecc71,
-                },
-              ];
-            }
-
-            const res = await fetch(process.env.DISCORD_WEBHOOK, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(payload),
-            });
-
-            if (!res.ok) {
-              core.setFailed(`Discord ответил ${res.status}: ${await res.text()}`);
-              return;
-            }
-
-            state.lastTag = tag;
-            fs.writeFileSync(statePath, JSON.stringify(state, null, 2));
-            core.setOutput('changed', 'true');
-            core.info(`Отправлено уведомление о релизе ${tag}`);
 
       - name: Commit state
         if: steps.check.outputs.changed == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add .github/last-release.json
-          git commit -m "Update last release state" || echo "no changes"
+          git add .github/last-releases.json
+          git commit -m "Update last releases state" || echo "no changes"
           git push
