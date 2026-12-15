@@ -2,7 +2,8 @@ name: Discord Release Notification for Flowseal/tg-ws-proxy
 
 on:
   schedule:
-    - cron: '*/30 * * * *'   # каждые 5 минут, минимальный интервал GitHub
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -45,22 +46,11 @@ jobs:
             const latest = releases[0];
             const tag = latest.tag_name;
 
-            // Первый запуск: запоминаем текущий релиз, не шлём
-            if (!state.lastTag) {
-              state.lastTag = tag;
-              fs.writeFileSync(statePath, JSON.stringify(state, null, 2));
-              core.setOutput('changed', 'true');
-              core.info(`Первый запуск: запомнил релиз ${tag}`);
-              // return;
-            }
-
-            // Релиз не изменился — выходим
             if (state.lastTag === tag) {
               core.info(`Нового релиза нет (последний: ${tag})`);
               return;
             }
 
-            // Новый релиз — отправляем в Discord
             const name = latest.name || tag;
             const url = latest.html_url;
             const body = (latest.body || '').slice(0, 1500);
